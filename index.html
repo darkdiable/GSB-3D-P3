@@ -79,7 +79,10 @@
         <div class="perf-row"><span class="perf-label">FPS:</span><span class="perf-value" id="fps">0</span></div>
         <div class="perf-row"><span class="perf-label">物体数:</span><span class="perf-value" id="objCount">0</span></div>
         <div class="perf-row"><span class="perf-label">约束数:</span><span class="perf-value" id="jointCount">0</span></div>
+        <div class="perf-row"><span class="perf-label">粒子数:</span><span class="perf-value" id="particleCount">0</span></div>
         <div class="perf-row"><span class="perf-label">物理时间:</span><span class="perf-value" id="physicsTime">0</span>ms</div>
+        <div class="perf-row"><span class="perf-label">渲染时间:</span><span class="perf-value" id="renderTime">0</span>ms</div>
+        <div class="perf-row"><span class="perf-label">总帧时间:</span><span class="perf-value" id="totalTime">0</span>ms</div>
     </div>
 
     <script src="https://cdn.babylonjs.com/babylon.js"></script>
@@ -119,8 +122,15 @@
             perf: {
                 fps: 0,
                 physicsStartTime: 0,
-                physicsTime: 0
+                physicsTime: 0,
+                renderStartTime: 0,
+                renderTime: 0,
+                totalTime: 0
             },
+            
+            particleSystems: [],
+            maxParticleSystems: 20,
+            particlePool: [],
             
             init() {
                 this.scene = this.createScene();
@@ -144,6 +154,8 @@
                 this.camera.lowerBetaLimit = 0.1;
                 this.camera.upperBetaLimit = Math.PI / 2;
                 this.camera.wheelPrecision = 50;
+                this.camera.minZ = 0.1;
+                this.camera.maxZ = 500;
                 
                 const hemisphericLight = new BABYLON.HemisphericLight(
                     "hemisphericLight", new BABYLON.Vector3(0, 1, 0), scene
@@ -267,31 +279,38 @@
             },
             
             createCollisionParticles(position) {
-                const particleSystem = new BABYLON.ParticleSystem("collisionPS", 50, this.scene);
+                this.particleSystems = this.particleSystems.filter(ps => !ps.isDisposed());
+                
+                if (this.particleSystems.length >= this.maxParticleSystems) {
+                    return;
+                }
+                
+                const particleSystem = new BABYLON.ParticleSystem("collisionPS", 30, this.scene);
                 particleSystem.particleTexture = new BABYLON.Texture(
                     "https://www.babylonjs-playground.com/textures/flare.png", this.scene
                 );
-                particleSystem.emitter = position;
+                particleSystem.emitter = position.clone();
                 particleSystem.minEmitBox = new BABYLON.Vector3(-0.1, -0.1, -0.1);
                 particleSystem.maxEmitBox = new BABYLON.Vector3(0.1, 0.1, 0.1);
                 particleSystem.color1 = new BABYLON.Color4(1, 0.8, 0.2, 1);
                 particleSystem.color2 = new BABYLON.Color4(1, 0.3, 0, 1);
                 particleSystem.colorDead = new BABYLON.Color4(0, 0, 0, 0);
-                particleSystem.minSize = 0.1;
-                particleSystem.maxSize = 0.3;
-                particleSystem.minLifeTime = 0.2;
-                particleSystem.maxLifeTime = 0.5;
-                particleSystem.emitRate = 500;
-                particleSystem.direction1 = new BABYLON.Vector3(-3, 3, -3);
-                particleSystem.direction2 = new BABYLON.Vector3(3, 6, 3);
+                particleSystem.minSize = 0.05;
+                particleSystem.maxSize = 0.15;
+                particleSystem.minLifeTime = 0.1;
+                particleSystem.maxLifeTime = 0.3;
+                particleSystem.emitRate = 200;
+                particleSystem.direction1 = new BABYLON.Vector3(-2, 2, -2);
+                particleSystem.direction2 = new BABYLON.Vector3(2, 4, 2);
                 particleSystem.minAngularSpeed = 0;
                 particleSystem.maxAngularSpeed = Math.PI;
-                particleSystem.minEmitPower = 2;
-                particleSystem.maxEmitPower = 5;
+                particleSystem.minEmitPower = 1;
+                particleSystem.maxEmitPower = 3;
                 particleSystem.gravity = new BABYLON.Vector3(0, -9.81, 0);
-                particleSystem.targetStopDuration = 0.05;
+                particleSystem.targetStopDuration = 0.03;
                 particleSystem.disposeOnStop = true;
                 particleSystem.start();
+                this.particleSystems.push(particleSystem);
             },
             
             createExplosion(position, radius = 5, strength = 30) {
@@ -319,7 +338,8 @@
                         const distance = BABYLON.Vector3.Distance(obj.position, position);
                         if (distance < radius) {
                             const direction = obj.position.subtract(position).normalize();
-                            const force = direction.scale(strength * (1 - distance / radius));
+                            const effectiveDistance = Math.max(distance, 0.5);
+                            const force = direction.scale(strength * (1 - effectiveDistance / radius) / effectiveDistance);
                             obj.physicsImpostor.applyImpulse(force, obj.position);
                         }
                     }
@@ -383,13 +403,17 @@
                 
                 this.trailsMap.forEach((trailData, key) => {
                     if (trailData.mesh && !trailData.mesh.isDisposed()) {
-                        trailData.points.push(trailData.mesh.position.clone());
-                        if (trailData.points.length > 100) trailData.points.shift();
+                        if (!this.isPaused) {
+                            trailData.points.push(trailData.mesh.position.clone());
+                            if (trailData.points.length > 100) trailData.points.shift();
+                        }
                         
-                        BABYLON.MeshBuilder.CreateLines(null, {
-                            points: trailData.points,
-                            instance: trailData.trail
-                        });
+                        if (trailData.points.length >= 2) {
+                            BABYLON.MeshBuilder.CreateLines(null, {
+                                points: trailData.points,
+                                instance: trailData.trail
+                            });
+                        }
                     }
                 });
             },
@@ -397,6 +421,17 @@
             deleteObject(obj) {
                 const index = this.objects.indexOf(obj);
                 if (index > -1) this.objects.splice(index, 1);
+                
+                const jointsToRemove = this.joints.filter(j => j.obj1 === obj || j.obj2 === obj);
+                jointsToRemove.forEach(jointData => {
+                    try {
+                        if (jointData.obj1.physicsImpostor && jointData.joint) {
+                            jointData.obj1.physicsImpostor.removeJoint(jointData.joint);
+                        }
+                    } catch (e) {}
+                    const jointIndex = this.joints.indexOf(jointData);
+                    if (jointIndex > -1) this.joints.splice(jointIndex, 1);
+                });
                 
                 if (this.trailsMap.has(obj.name)) {
                     this.trailsMap.get(obj.name).trail.dispose();
@@ -473,7 +508,8 @@
                                 ? field.position.subtract(obj.position).normalize()
                                 : obj.position.subtract(field.position).normalize();
                             
-                            const force = direction.scale(field.strength * (1 - distance / field.radius));
+                            const forceMagnitude = field.strength * (1 - distance / field.radius);
+                            const force = direction.scale(forceMagnitude);
                             obj.physicsImpostor.applyForce(force, obj.position);
                         }
                     });
@@ -481,14 +517,26 @@
             },
             
             saveSnapshot(name) {
-                this.snapShots[name] = this.objects.map(obj => ({
+                const objectData = this.objects.map(obj => ({
                     name: obj.name,
                     type: obj.geometry.getClassName(),
                     position: obj.position.clone(),
                     rotation: obj.rotation.clone(),
-                    linearVelocity: obj.physicsImpostor.getLinearVelocity().clone(),
-                    angularVelocity: obj.physicsImpostor.getAngularVelocity().clone()
+                    linearVelocity: obj.physicsImpostor ? obj.physicsImpostor.getLinearVelocity().clone() : BABYLON.Vector3.Zero(),
+                    angularVelocity: obj.physicsImpostor ? obj.physicsImpostor.getAngularVelocity().clone() : BABYLON.Vector3.Zero(),
+                    color: obj.material && obj.material.diffuseColor ? obj.material.diffuseColor.toHexString() : '#ff4444',
+                    mass: obj.physicsImpostor ? obj.physicsImpostor.mass : 1,
+                    size: obj.scaling ? obj.scaling.x : 1
                 }));
+                
+                const jointData = this.joints.map((j, idx) => ({
+                    type: j.type,
+                    obj1Name: j.obj1.name,
+                    obj2Name: j.obj2.name,
+                    options: j.joint.nativeParams || {}
+                }));
+                
+                this.snapShots[name] = { objects: objectData, joints: jointData };
             },
             
             loadSnapshot(name) {
@@ -498,24 +546,37 @@
                     this.deleteObject(this.objects[0]);
                 }
                 
-                this.snapShots[name].forEach(data => {
+                const snapshot = this.snapShots[name];
+                const nameToMesh = {};
+                
+                snapshot.objects.forEach(data => {
                     let mesh;
+                    let impostorType;
+                    
                     if (data.type.includes('Sphere')) {
-                        mesh = BABYLON.MeshBuilder.CreateSphere(data.name, { diameter: 1 }, this.scene);
+                        mesh = BABYLON.MeshBuilder.CreateSphere(data.name, { diameter: data.size || 1 }, this.scene);
+                        impostorType = BABYLON.PhysicsImpostor.SphereImpostor;
+                    } else if (data.type.includes('Box')) {
+                        mesh = BABYLON.MeshBuilder.CreateBox(data.name, { size: data.size || 1 }, this.scene);
+                        impostorType = BABYLON.PhysicsImpostor.BoxImpostor;
+                    } else if (data.type.includes('Cylinder')) {
+                        mesh = BABYLON.MeshBuilder.CreateCylinder(data.name, { height: data.size || 1, diameter: (data.size || 1) * 0.6 }, this.scene);
+                        impostorType = BABYLON.PhysicsImpostor.CylinderImpostor;
                     } else {
-                        mesh = BABYLON.MeshBuilder.CreateBox(data.name, { size: 1 }, this.scene);
+                        mesh = BABYLON.MeshBuilder.CreateBox(data.name, { size: data.size || 1 }, this.scene);
+                        impostorType = BABYLON.PhysicsImpostor.BoxImpostor;
                     }
                     
                     mesh.position.copyFrom(data.position);
                     mesh.rotation.copyFrom(data.rotation);
                     
                     const mat = new BABYLON.StandardMaterial(`mat_${data.name}`, this.scene);
-                    mat.diffuseColor = BABYLON.Color3.FromHexString(this.config.color);
+                    mat.diffuseColor = BABYLON.Color3.FromHexString(data.color || '#ff4444');
                     mesh.material = mat;
                     
                     mesh.physicsImpostor = new BABYLON.PhysicsImpostor(
-                        mesh, BABYLON.PhysicsImpostor.SphereImpostor,
-                        { mass: this.config.mass, restitution: this.config.restitution }, this.scene
+                        mesh, impostorType,
+                        { mass: data.mass || 1, restitution: this.config.restitution }, this.scene
                     );
                     
                     mesh.physicsImpostor.setLinearVelocity(data.linearVelocity);
@@ -523,7 +584,26 @@
                     
                     this.objects.push(mesh);
                     this.addTrail(mesh);
+                    nameToMesh[data.name] = mesh;
                 });
+                
+                if (snapshot.joints) {
+                    snapshot.joints.forEach(jointData => {
+                        const obj1 = nameToMesh[jointData.obj1Name];
+                        const obj2 = nameToMesh[jointData.obj2Name];
+                        if (obj1 && obj2) {
+                            if (jointData.type === 'spring') {
+                                this.createSpringJoint(obj1, obj2, jointData.options);
+                            } else if (jointData.type === 'distance') {
+                                this.createDistanceJoint(obj1, obj2, jointData.options.maxDistance || 3);
+                            } else if (jointData.type === 'hinge') {
+                                this.createHingeJoint(obj1, obj2, 
+                                    jointData.options.mainPivot || new BABYLON.Vector3(0, 1, 0),
+                                    jointData.options.mainAxis || new BABYLON.Vector3(1, 0, 0));
+                            }
+                        }
+                    });
+                }
             },
             
             loadPreset(preset) {
@@ -538,11 +618,15 @@
                         break;
                         
                     case 'newton':
-                        const bar = BABYLON.MeshBuilder.CreateBox('bar', { width: 6, height: 0.3, depth: 0.3 }, this.scene);
+                        const bar = BABYLON.MeshBuilder.CreateBox('obj_bar_' + Date.now(), { width: 6, height: 0.3, depth: 0.3 }, this.scene);
                         bar.position = new BABYLON.Vector3(0, 6, 0);
+                        const barMat = new BABYLON.StandardMaterial('mat_bar', this.scene);
+                        barMat.diffuseColor = new BABYLON.Color3(0.5, 0.5, 0.5);
+                        bar.material = barMat;
                         bar.physicsImpostor = new BABYLON.PhysicsImpostor(
                             bar, BABYLON.PhysicsImpostor.BoxImpostor, { mass: 0 }, this.scene
                         );
+                        this.objects.push(bar);
                         
                         for (let i = 0; i < 5; i++) {
                             const sphere = this.createObject('sphere', 
@@ -739,9 +823,10 @@
                             this.selectedObject = pickInfo.pickedMesh;
                             this.draggedObject = pickInfo.pickedMesh;
                             
+                            const cameraDirection = this.camera.position.subtract(this.camera.target).normalize();
                             this.dragPlane = BABYLON.Plane.FromPositionAndNormal(
                                 this.draggedObject.position,
-                                this.camera.getForwardRay().direction
+                                cameraDirection
                             );
                         }
                     } else if (evt.type === BABYLON.PointerEventTypes.POINTERUP) {
@@ -749,12 +834,13 @@
                     } else if (evt.type === BABYLON.PointerEventTypes.POINTERMOVE && this.draggedObject) {
                         const pickRay = this.scene.createPickingRay(this.scene.pointerX, this.scene.pointerY);
                         const hit = pickRay.intersectsPlane(this.dragPlane);
-                        if (hit) {
+                        if (hit !== null) {
                             const newPos = pickRay.origin.add(pickRay.direction.scale(hit));
-                            this.draggedObject.position.copyFrom(newPos);
                             if (this.draggedObject.physicsImpostor) {
                                 this.draggedObject.physicsImpostor.setLinearVelocity(BABYLON.Vector3.Zero());
+                                this.draggedObject.physicsImpostor.setAngularVelocity(BABYLON.Vector3.Zero());
                             }
+                            this.draggedObject.position.copyFrom(newPos);
                         }
                     }
                 });
@@ -785,8 +871,11 @@
             setupRenderLoop() {
                 let frameCount = 0;
                 let lastTime = performance.now();
+                let frameStartTime = 0;
                 
                 engine.runRenderLoop(() => {
+                    frameStartTime = performance.now();
+                    
                     frameCount++;
                     const now = performance.now();
                     if (now - lastTime >= 1000) {
@@ -797,7 +886,10 @@
                         document.getElementById('fps').textContent = this.perf.fps;
                         document.getElementById('objCount').textContent = this.objects.length;
                         document.getElementById('jointCount').textContent = this.joints.length;
+                        document.getElementById('particleCount').textContent = this.particleSystems.filter(ps => !ps.isDisposed()).length;
                         document.getElementById('physicsTime').textContent = this.perf.physicsTime.toFixed(2);
+                        document.getElementById('renderTime').textContent = this.perf.renderTime.toFixed(2);
+                        document.getElementById('totalTime').textContent = this.perf.totalTime.toFixed(2);
                     }
                     
                     if (!this.isPaused) {
@@ -805,7 +897,10 @@
                         this.updateTrails();
                     }
                     
+                    this.perf.renderStartTime = performance.now();
                     this.scene.render();
+                    this.perf.renderTime = performance.now() - this.perf.renderStartTime;
+                    this.perf.totalTime = performance.now() - frameStartTime;
                 });
             }
         };
